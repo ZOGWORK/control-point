@@ -2586,6 +2586,27 @@ async function startServer() {
     }
   });
 
+  // Completion proof files: the photos above, plus the documents a finish is
+  // often proved with (an invoice, an order sheet, a spreadsheet). Task
+  // description images stay on proofUpload: the editor embeds them inline,
+  // so a PDF there would render as a broken picture.
+  const PROOF_DOC_MIME = new Set([
+    "application/pdf", "text/csv", "text/plain", "text/markdown",
+    "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ]);
+  const PROOF_DOC_EXT = /\.(pdf|csv|txt|md|markdown|xls|xlsx|doc|docx)$/i;
+  const proofFileUpload = multer({
+    storage,
+    limits: { fileSize: 10 * 1024 * 1024 },
+    fileFilter: (req, file, cb) => {
+      const mime = String(file.mimetype || "").toLowerCase();
+      if (PROOF_IMAGE_MIME.has(mime) || PROOF_DOC_MIME.has(mime) || PROOF_DOC_EXT.test(String(file.originalname || ""))) cb(null, true);
+      else if (mime.startsWith("image/")) cb(new Error("That photo format can't be shown in browsers. Use JPEG, PNG, GIF or WebP, or paste a screenshot."));
+      else cb(new Error("Proof files must be a photo or a document (PDF, spreadsheet, Word, or text)."));
+    }
+  });
+
   // Avatars: images only, 2MB cap
   const avatarUpload = multer({
     storage,
@@ -11238,7 +11259,11 @@ Rules:
   const proofChecks = new ProofCheckStore();
   const proofCheckLimiter = new RateLimiter();
   setInterval(() => { proofChecks.sweep(); proofCheckLimiter.sweep(); }, 10 * 60 * 1000).unref();
-  app.post("/api/tasks/:id/verify-proof", async (req: any, res: any) => {
+  app.post("/api/tasks/:id/verify-proof", (req: any, res: any) => {
+    // The app sends the proof itself (multipart): Bruno reads the attached
+    // photos and the text of an attached PDF instead of guessing from a
+    // count. Older JSON callers still work — they just send no files.
+    const run = async () => {
     const unavailable = (why: string) => res.status(503).json({ error: why, aiUnavailable: true });
     try {
       const auth = await requireAuth(req, res);
@@ -11254,37 +11279,93 @@ Rules:
       }
       const proofReq = cleanProofRequirement(task.proof_requirement);
       const { notes, link } = readProof(req.body);
-      const images = Math.max(0, Math.min(5, Math.floor(Number(req.body?.imageCount) || 0)));
+      const attached = ((req.files || []) as any[]).filter((f) => f?.buffer?.length);
+      const imageFiles = attached.filter((f) => String(f.mimetype || "").toLowerCase().startsWith("image/"));
+      // The app sends the first photos and documents as bytes, plus the full
+      // file list and counts as fields: the fingerprint must cover the exact
+      // proof /complete will see, not just the bytes Bruno was shown.
+      const claimedNames = parseFileNames(req.body?.fileNames);
+      const fileNames = claimedNames.length ? claimedNames : attached.map((f) => String(f.originalname || "file"));
+      const claimedCount = (v: unknown) => (v === undefined || v === "" ? null : Math.max(0, Math.min(5, Math.floor(Number(v) || 0))));
+      const images = claimedCount(req.body?.imageCount) ?? imageFiles.length;
+      const fileTotal = Math.max(attached.length, images, claimedCount(req.body?.fileCount) ?? 0);
       if (link && !safeProofLink(link)) return res.status(400).json({ error: "Use a link that starts with https://" });
       if (proofReq === "none") return res.json({ verdict: "pass", required: "note", message: "No proof needed for this task.", check_id: null });
-      const short = proofShortfall(proofReq, { notes, link, images });
+      const short = proofShortfall(proofReq, { notes, link, images, files: fileTotal });
       if (short) return res.status(400).json({ error: short });
       if (!isGeminiConfigured()) return unavailable("Bruno isn't set up on this server.");
       // A budget per member, so a whole team on one school network doesn't share one.
       if (proofCheckLimiter.hit(`proof:${auth.memberId}`, { max: 20, windowMs: 10 * MIN })) {
         return unavailable("Bruno has checked a lot of proof from you just now.");
       }
+      const followups = parseFollowups(req.body?.followups);
+      const docText = await readProofPdf(attached);
+      const prompt = proofCheckPrompt(task, proofReq, { notes, link, images, files: fileNames, docText }, followups);
       let raw: string;
       try {
-        raw = await aiGenerate(PROOF_CHECK_SYSTEM, proofCheckPrompt(task, proofReq, { notes, link, images }, req.body?.followups), 300);
+        // The first two photos go to the model as images, so a screenshot of
+        // an order sheet or a build photo is read, not guessed at.
+        raw = imageFiles.length
+          ? await aiGenerateWithImages(PROOF_CHECK_SYSTEM, prompt, imageFiles.slice(0, 2).map((f) => ({ mimeType: String(f.mimetype), data: f.buffer.toString("base64") })), 300)
+          : await aiGenerate(PROOF_CHECK_SYSTEM, prompt, 300);
       } catch (e: any) {
         console.error("verify-proof AI error:", e?.message || e);
         return unavailable("Bruno couldn't check this right now.");
       }
       const v = parseProofVerdict(raw);
-      const check_id = proofChecks.issue({ taskId: Number(task.id), memberId: auth.memberId, fingerprint: proofFingerprint(notes, link, images), ...v });
+      const check_id = proofChecks.issue({ taskId: Number(task.id), memberId: auth.memberId, fingerprint: proofFingerprint(notes, link, images, fileNames), ...v });
       res.json({ ...v, check_id });
     } catch (error) {
       console.error("Error verifying proof:", error);
       unavailable("Bruno couldn't check this right now.");
     }
+    };
+    if (req.is("multipart/form-data")) {
+      proofFileUpload.array("images", 5)(req, res, (err: any) => {
+        if (err) return res.status(400).json({ error: err.message || "Invalid proof files" });
+        void run();
+      });
+    } else {
+      void run();
+    }
   });
 
-  // Mark a task done WITH proof: completion notes + optional screenshots.
+  // Helpers for the check above: multipart fields arrive as strings, and an
+  // attached PDF's text is the proof when the note just says "invoice
+  // attached". Best effort — a PDF Bruno can't read still counts by name.
+  function parseFollowups(v: unknown): unknown {
+    if (Array.isArray(v)) return v;
+    if (typeof v === "string") { try { const p = JSON.parse(v); return Array.isArray(p) ? p : []; } catch { return []; } }
+    return [];
+  }
+  function parseFileNames(v: unknown): string[] {
+    if (Array.isArray(v)) return v.map((n) => String(n)).filter(Boolean).slice(0, 5);
+    if (typeof v === "string") { try { const p = JSON.parse(v); return Array.isArray(p) ? p.map((n) => String(n)).filter(Boolean).slice(0, 5) : []; } catch { return []; } }
+    return [];
+  }
+  async function readProofPdf(files: any[]): Promise<string | null> {
+    const pdf = files.find((f) => String(f.mimetype || "").toLowerCase() === "application/pdf" || String(f.originalname || "").toLowerCase().endsWith(".pdf"));
+    if (!pdf?.buffer?.length) return null;
+    try {
+      const { PDFParse } = await import("pdf-parse");
+      const parser = new PDFParse({ data: pdf.buffer });
+      try {
+        const result = await parser.getText();
+        const text = String(result?.text || "").trim();
+        return text ? text.slice(0, 4000) : null;
+      } finally {
+        await parser.destroy().catch(() => {});
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  // Mark a task done WITH proof: completion notes + photos or documents.
   // If the task is unassigned, the completer becomes the assignee.
   app.post("/api/tasks/:id/complete", (req: any, res: any) => {
-    proofUpload.array("images", 5)(req, res, async (err: any) => {
-      if (err) return res.status(400).json({ error: err.message || "Invalid proof images" });
+    proofFileUpload.array("images", 5)(req, res, async (err: any) => {
+      if (err) return res.status(400).json({ error: err.message || "Invalid proof files" });
     try {
       const auth = await requireAuth(req, res);
       if (!auth) return;
@@ -11308,10 +11389,12 @@ Rules:
       if (rawLink && !link) return res.status(400).json({ error: "Use a link that starts with https://" });
       const proofReq = cleanProofRequirement(task.proof_requirement);
       const incoming = ((req.files || []) as any[]).filter((f) => f?.buffer?.length);
+      const imageCount = incoming.filter((f) => String(f.mimetype || "").toLowerCase().startsWith("image/")).length;
+      const fileNames = incoming.map((f) => String(f.originalname || "file"));
       // What the proof must contain, checked before anything is stored.
-      const short = proofShortfall(proofReq, { notes, link: link || "", images: incoming.length });
+      const short = proofShortfall(proofReq, { notes, link: link || "", images: imageCount, files: incoming.length });
       if (short) return res.status(400).json({ error: short });
-      // Proof images are persisted in the database so they survive restarts.
+      // Proof files are persisted in the database so they survive restarts.
       const images: string[] = [];
       for (const f of incoming) {
         const fid = await storeFile({
@@ -11321,7 +11404,7 @@ Rules:
         images.push(fileUrl(fid));
       }
       // Bruno's verdict, only if it was for this member, task and exact proof.
-      const check = proofChecks.redeem(req.body?.check_id, Number(task.id), auth.memberId, proofFingerprint(notes, rawLink, incoming.length));
+      const check = proofChecks.redeem(req.body?.check_id, Number(task.id), auth.memberId, proofFingerprint(notes, rawLink, imageCount, fileNames));
       const aiNote = check?.message || null;
       // "Everyone completes it separately": an assignee finishes their own
       // part; the task is done once every current assignee has. A manager can
