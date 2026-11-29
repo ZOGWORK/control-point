@@ -1,14 +1,14 @@
 // Tasks dialogs (Modern): Bruno bulk import and the proof-of-completion
 // dialog. Same handlers/props as the Legacy versions.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Camera, CheckCircle2, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react';
+import { Camera, CheckCircle2, FileText, ImagePlus, Loader2, Sparkles, Trash2, X } from 'lucide-react';
 import {
   Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, Input, Label, Textarea,
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '../../../components/ui-kit';
 import type { useTasksController } from '../../../components/tasks/useTasksController';
 import { notify } from '../../../components/dialog';
-import { imageFilesFrom, toWebImage } from '../../../utils/mediaFiles';
+import { allFilesFrom, isProofDocument, PROOF_FILE_ACCEPT, toWebImage } from '../../../utils/mediaFiles';
 
 type Ctl = ReturnType<typeof useTasksController>;
 
@@ -96,12 +96,13 @@ export const PROOF_HINTS: Record<string, string> = {
   link: 'Link to the work (GitHub, Onshape, Colab…) or describe in detail where it was done.',
   note: 'Describe what was done: a sentence or two about the actual work.',
   none: 'No proof needed. Add a note if you like.',
-  auto: 'Add a note, a link, or a photo. Bruno checks it matches the task.',
+  auto: 'Add a note, a link, or a file. Bruno checks it matches the task.',
 };
 
 /** Proof of completion (Modern). Bruno checks it before the finish counts
- *  (App runs the check); his follow-up question shows above the note. */
-export function CompletionDialog({ task, notes, onNotesChange, link, onLinkChange, files, onFilesChange, completing, verifying = false, aiQuestion = null, onSubmit, onClose }: {
+ *  (App runs the check); his follow-up question shows above the note. The
+ *  override sends the finish straight to a manager, skipping his check. */
+export function CompletionDialog({ task, notes, onNotesChange, link, onLinkChange, files, onFilesChange, completing, verifying = false, aiQuestion = null, onSubmit, onOverride, onClose }: {
   task: any; notes: string; onNotesChange: (v: string) => void;
   link: string; onLinkChange: (v: string) => void;
   files: File[];
@@ -112,9 +113,14 @@ export function CompletionDialog({ task, notes, onNotesChange, link, onLinkChang
   verifying?: boolean;
   /** Bruno's follow-up question, answered in the note. */
   aiQuestion?: string | null;
-  onSubmit: () => void; onClose: () => void;
+  onSubmit: () => void;
+  /** Skip Bruno's check: finish the task for a manager to review. */
+  onOverride?: () => void;
+  onClose: () => void;
 }) {
-  const previews = useMemo(() => files.map((f) => ({ file: f, url: URL.createObjectURL(f) })), [files]);
+  const imageFiles = useMemo(() => files.filter((f) => f.type.startsWith('image/')), [files]);
+  const docFiles = useMemo(() => files.filter((f) => !f.type.startsWith('image/')), [files]);
+  const previews = useMemo(() => imageFiles.map((f) => ({ file: f, url: URL.createObjectURL(f) })), [imageFiles]);
   useEffect(() => () => { for (const p of previews) URL.revokeObjectURL(p.url); }, [previews]);
   const [dragging, setDragging] = useState(false);
   // Photos still being turned into a web format: they hold a slot, and
@@ -128,20 +134,30 @@ export function CompletionDialog({ task, notes, onNotesChange, link, onLinkChang
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; pendingRef.current = 0; setPending(0); }, [task?.id]);
   const changePending = (by: number) => { pendingRef.current += by; setPending(pendingRef.current); };
-  // Pasted, dropped or picked photos, as formats every browser can show
+  // Pasted, dropped or picked files, as formats every browser can show
   // (an iPhone HEIC is turned into a JPEG when this browser can read it).
-  // Only as many as there are free slots, one at a time.
+  // Documents (an invoice, an order sheet) pass through as they are.
+  // Only as many as there are free slots, one photo conversion at a time.
+  // A file that isn't a photo or a document is refused out loud, never
+  // silently dropped: that was the whole "I can't attach files" bug.
   const addFiles = async (incoming: File[]) => {
-    const images = incoming.filter((f) => f.type.startsWith('image/'));
-    if (!images.length) return;
+    const accepted = incoming.filter((f) => f.type.startsWith('image/') || isProofDocument(f));
+    if (!accepted.length) {
+      if (incoming.length) notify('Only photos and documents (PDF, spreadsheet, Word, or text) can be attached as proof.', 'error');
+      return;
+    }
     const slots = Math.max(0, MAX_FILES - filesRef.current.length - pendingRef.current);
-    if (images.length > slots) notify(`Up to ${MAX_FILES} photos per task.`, 'error');
-    const take = images.slice(0, slots);
+    if (accepted.length > slots) notify(accepted.every((f) => f.type.startsWith('image/')) ? `Up to ${MAX_FILES} photos per task.` : `Up to ${MAX_FILES} files per task.`, 'error');
+    const take = accepted.slice(0, slots);
     if (!take.length) return;
+    const docs = take.filter((f) => !f.type.startsWith('image/'));
+    const images = take.filter((f) => f.type.startsWith('image/'));
+    if (docs.length) onFilesChange((prev) => [...prev, ...docs].slice(0, MAX_FILES));
+    if (!images.length) return;
     const gen = generation.current;
-    changePending(take.length);
+    changePending(images.length);
     let failed = 0;
-    for (const file of take) {
+    for (const file of images) {
       const ready = await toWebImage(file);
       if (generation.current !== gen) return;
       changePending(-1);
@@ -155,22 +171,26 @@ export function CompletionDialog({ task, notes, onNotesChange, link, onLinkChang
   const busy = completing || verifying;
   const hint = PROOF_HINTS[task?.proof_requirement] || PROOF_HINTS.auto;
   const photoInput = (camera: boolean) => (
-    <input type="file" accept="image/*" multiple={!camera} {...(camera ? { capture: 'environment' as const } : {})} className="sr-only"
+    <input type="file" accept={camera ? 'image/*' : PROOF_FILE_ACCEPT} multiple={!camera} {...(camera ? { capture: 'environment' as const } : {})} className="sr-only"
       onChange={(e) => { void addFiles(Array.from(e.target.files || [])); e.target.value = ''; }} />
   );
   return (
     <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
       <DialogContent
         onPaste={(e: React.ClipboardEvent) => {
-          const imgs = imageFilesFrom(e.clipboardData);
-          if (imgs.length) { e.preventDefault(); void addFiles(imgs); }
+          // Raw files, not pre-filtered: addFiles refuses unsupported ones
+          // out loud instead of the paste vanishing silently.
+          const found = allFilesFrom(e.clipboardData);
+          if (found.length) { e.preventDefault(); void addFiles(found); }
         }}
         onDragOver={(e: React.DragEvent) => { if (Array.from(e.dataTransfer?.types || []).includes('Files')) { e.preventDefault(); setDragging(true); } }}
         onDragLeave={(e: React.DragEvent) => { if (e.currentTarget === e.target) setDragging(false); }}
         onDrop={(e: React.DragEvent) => {
-          const imgs = imageFilesFrom(e.dataTransfer);
+          // Raw files, and always preventDefault when files were dropped:
+          // otherwise an unsupported drop navigates the browser to the file.
+          const found = allFilesFrom(e.dataTransfer);
           setDragging(false);
-          if (imgs.length) { e.preventDefault(); void addFiles(imgs); }
+          if (found.length) { e.preventDefault(); void addFiles(found); }
         }}
         className={dragging ? 'ring-2 ring-accent' : undefined}
       >
@@ -193,14 +213,22 @@ export function CompletionDialog({ task, notes, onNotesChange, link, onLinkChang
           <Input id="complete-link" type="url" inputMode="url" value={link} onChange={(e) => onLinkChange(e.target.value)} placeholder="https://…" />
         </div>
         <div className="grid gap-2">
-          <Label>Photos <span className="font-normal text-muted-foreground">(up to {MAX_FILES})</span></Label>
-          <p className="text-xs text-muted-foreground">Paste a screenshot with {typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘V' : 'Ctrl+V'}, drop photos here, or pick them.</p>
+          <Label>Files <span className="font-normal text-muted-foreground">(up to {MAX_FILES} — photos or documents)</span></Label>
+          <p className="text-xs text-muted-foreground">Paste a screenshot with {typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || '') ? '⌘V' : 'Ctrl+V'}, drop photos or documents here, or pick them.</p>
           <div className="flex flex-wrap gap-2">
             {previews.map((p, i) => (
               <div key={p.url} className="relative size-16 overflow-hidden rounded-lg border border-border">
                 <img src={p.url} alt={`Proof ${i + 1}`} className="size-full object-cover" />
                 <button type="button" aria-label={`Remove photo ${i + 1}`} onClick={() => onFilesChange((prev) => prev.filter((f) => f !== p.file))}
                   className="absolute right-0.5 top-0.5 rounded-full bg-background/90 p-0.5"><X className="size-3" /></button>
+              </div>
+            ))}
+            {docFiles.map((f) => (
+              <div key={`${f.name}|${f.size}`} className="relative flex h-16 max-w-44 items-center gap-1.5 overflow-hidden rounded-lg border border-border bg-muted/40 px-2 text-xs">
+                <FileText className="size-4 shrink-0 text-muted-foreground" />
+                <span className="min-w-0 truncate" title={f.name}>{f.name}</span>
+                <button type="button" aria-label={`Remove file ${f.name}`} onClick={() => onFilesChange((prev) => prev.filter((x) => x !== f))}
+                  className="shrink-0 rounded-full bg-background/90 p-0.5"><X className="size-3" /></button>
               </div>
             ))}
             {Array.from({ length: pending }, (_, i) => (
@@ -225,6 +253,11 @@ export function CompletionDialog({ task, notes, onNotesChange, link, onLinkChang
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+          {onOverride && (
+            <Button variant="ghost" onClick={onOverride} disabled={!valid || busy} title="Skip Bruno's check — a manager reviews this finish instead.">
+              Send to a manager instead
+            </Button>
+          )}
           <Button onClick={onSubmit} disabled={!valid || busy}>{(busy || pending > 0) && <Loader2 className="animate-spin" />} {pending > 0 ? 'Preparing photos…' : verifying ? 'Bruno is checking…' : aiQuestion ? 'Send answer' : 'Mark done'}</Button>
         </DialogFooter>
       </DialogContent>
