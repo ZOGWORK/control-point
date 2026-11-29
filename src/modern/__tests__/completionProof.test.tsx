@@ -114,4 +114,20 @@ describe('completion proof files', () => {
     await waitFor(() => expect(dialog.notify).toHaveBeenCalledWith(expect.stringMatching(/Only photos and documents/), 'error'));
     expect(state.files).toEqual([]);
   });
+
+  it('dropping only an unsupported file is refused out loud instead of vanishing', async () => {
+    const { state } = setup();
+    const zip = new File(['PK'], 'parts.zip', { type: 'application/zip' });
+    fireEvent.drop(screen.getByRole('dialog'), { dataTransfer: { files: [zip] } });
+    await waitFor(() => expect(dialog.notify).toHaveBeenCalledWith(expect.stringMatching(/Only photos and documents/), 'error'));
+    expect(state.files).toEqual([]);
+  });
+
+  it('pasting only an unsupported file is refused out loud instead of vanishing', async () => {
+    const { state } = setup();
+    const zip = new File(['PK'], 'parts.zip', { type: 'application/zip' });
+    fireEvent.paste(screen.getByRole('dialog'), { clipboardData: { files: [zip] } });
+    await waitFor(() => expect(dialog.notify).toHaveBeenCalledWith(expect.stringMatching(/Only photos and documents/), 'error'));
+    expect(state.files).toEqual([]);
+  });
 });
