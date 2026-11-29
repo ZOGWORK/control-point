@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { ProofCheckStore, cleanProofRequirement, initialReview, parseProofVerdict, proofFingerprint, proofShortfall, safeProofLink } from "../taskProof";
+import { ProofCheckStore, cleanProofRequirement, initialReview, parseProofVerdict, proofCheckPrompt, proofFingerprint, proofShortfall, safeProofLink, PROOF_CHECK_SYSTEM } from "../taskProof";
 
 describe("taskProof helpers", () => {
   it("unknown proof settings are auto", () => {
@@ -20,6 +20,32 @@ describe("taskProof helpers", () => {
     expect(proofShortfall("photo", { notes: "Built it", link: "", images: 0 })).toMatch(/photo/);
     expect(proofShortfall("link", { notes: "short", link: "", images: 0 })).toMatch(/link/);
     expect(proofShortfall("link", { notes: "x", link: "https://x.dev", images: 0 })).toBeNull();
+  });
+
+  it("a document on its own is proof for auto, but not for a photo requirement", () => {
+    expect(proofShortfall("auto", { notes: "", link: "", images: 0, files: 1 })).toBeNull();
+    expect(proofShortfall("photo", { notes: "", link: "", images: 0, files: 1 })).toMatch(/photo/);
+    expect(proofShortfall("auto", { notes: "", link: "", images: 0, files: 0 })).toMatch(/proof/);
+  });
+
+  it("the fingerprint covers the attached file names, not just the count", () => {
+    const a = proofFingerprint("notes", "", 1, ["invoice.pdf"]);
+    expect(proofFingerprint("notes", "", 1, ["order-sheet.xlsx"])).not.toBe(a);
+    expect(proofFingerprint("notes", "", 1, ["invoice.pdf"])).toBe(a);
+    expect(proofFingerprint("notes", "", 1, [])).not.toBe(a);
+  });
+
+  it("the check tells Bruno what he can and can't see", () => {
+    expect(PROOF_CHECK_SYSTEM).toMatch(/cannot open links/i);
+    expect(PROOF_CHECK_SYSTEM).toMatch(/attached photos themselves/i);
+    const prompt = proofCheckPrompt(
+      { title: "Find every size belt in CAD and prepare order sheet" }, "auto",
+      { notes: "Invoice attached", link: "https://www.gobilda.com/account.php?action=view_order", images: 1, files: ["invoice.pdf", "shot.png"], docText: "BELT GT2 92T" },
+      [],
+    );
+    expect(prompt).toMatch(/invoice\.pdf/);
+    expect(prompt).toMatch(/shot\.png/);
+    expect(prompt).toMatch(/BELT GT2 92T/);
   });
 
   it("a check is redeemed once, for its own task, member and proof, before it expires", () => {
