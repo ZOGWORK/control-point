@@ -28,17 +28,19 @@ export function safeProofLink(link: string): string | null {
   return /^https?:\/\/\S+$/i.test(link) ? link : null;
 }
 
-export function proofFingerprint(notes: string, link: string, imageCount: number): string {
-  return crypto.createHash("sha256").update(JSON.stringify([notes, link, imageCount])).digest("hex");
+export function proofFingerprint(notes: string, link: string, imageCount: number, fileNames: string[] = []): string {
+  return crypto.createHash("sha256").update(JSON.stringify([notes, link, imageCount, fileNames])).digest("hex");
 }
 
 /**
  * What the proof must contain no matter what Bruno says. Returns the error to
- * show, or null when it's enough to look at.
+ * show, or null when it's enough to look at. `images` counts photos only (a
+ * 'photo' requirement needs a real photo); `files` counts every attached
+ * file, so an invoice or order sheet on its own is proof too.
  */
-export function proofShortfall(req: ProofRequirement, p: { notes: string; link: string; images: number }): string | null {
+export function proofShortfall(req: ProofRequirement, p: { notes: string; link: string; images: number; files?: number }): string | null {
   if (req === "none") return null;
-  if (!p.notes && !p.link && p.images === 0) return "Add a description, a link, or at least one photo as proof of completion.";
+  if (!p.notes && !p.link && (p.files ?? p.images) === 0) return "Add a description, a link, or at least one file as proof of completion.";
   if (req === "photo" && p.images === 0) return "This task needs a photo as proof. Attach at least one.";
   if (req === "link" && !p.link && p.notes.length < 20) return "This task needs a link to the work, or a detailed note about where it was done.";
   return null;
@@ -98,20 +100,21 @@ export function initialReview(req: ProofRequirement, check: ProofCheck | null): 
   return { status: "pending", byBruno: false };
 }
 
-export const PROOF_CHECK_SYSTEM = `You verify task-completion proof for a student FIRST Tech Challenge robotics team. Be strict but fair: students do real work, but a single character, "done", or one vague word is not proof.
+export const PROOF_CHECK_SYSTEM = `You verify task-completion proof for a student FIRST Tech Challenge robotics team. Be fair and lenient: a specific note plus a photo, a document, or a link that plausibly shows the work is a pass. Students do real work; only an empty, vague, or clearly unrelated submission is not proof.
 Return ONLY a JSON object, no markdown fences, no commentary: {"required": "photo"|"link"|"note", "verdict": "pass"|"followup"|"flag", "message": "..."}
 - "required": the proof type this task needs. photo = physical build or CAD work (a picture shows it). link = code or digital work (GitHub, Onshape, Colab, docs link). note = a written description is enough.
-- "verdict": "pass" if the submission credibly shows the work; "followup" if it's thin but one specific answer could fix it; "flag" if it's nonsense or clearly not real work.
+- "verdict": "pass" if the submission credibly shows the work; "followup" only if one specific answer could fix a genuinely thin submission; "flag" if it's nonsense or clearly not real work.
 - "message": for pass, one line on what convinced you (shown to the manager). For followup, ONE specific question naming exactly what's missing. For flag, why it's going to review.
-You see how many photos were attached, not what is in them.`;
+You are shown the attached photos themselves, so read them: a screenshot of an order sheet, a CAD view, or a build photo is the proof, even when the note is short. Attached documents are listed by name, and text read from one is quoted for you. You cannot open links, so judge a link by its address and the notes: never demand a different link, a nicer format, or more detail about work that is already credibly shown.`;
 
-export function proofCheckPrompt(task: { title: string; description?: string | null }, req: ProofRequirement, p: { notes: string; link: string; images: number }, followups: unknown): string {
+export function proofCheckPrompt(task: { title: string; description?: string | null }, req: ProofRequirement, p: { notes: string; link: string; images: number; files?: string[]; docText?: string | null }, followups: unknown): string {
   const earlier = Array.isArray(followups)
     ? followups.slice(0, 4).map((f: any) => `Q: ${String(f?.q || "").slice(0, 200)} A: ${String(f?.a || "").slice(0, 400)}`).join("\n")
     : "";
+  const files = (p.files || []).filter(Boolean);
   return `Task: "${String(task.title).slice(0, 200)}"${task.description ? ` (${String(task.description).slice(0, 1000)})` : ""}
 Proof setting: ${req} (${req === "auto" ? "you decide what proof fits this task" : "the manager requires this"})
-Submission: notes="${p.notes || "(empty)"}", link="${p.link || "(none)"}", photos attached: ${p.images}${earlier ? `\nEarlier in this check:\n${earlier}` : ""}`;
+Submission: notes="${p.notes || "(empty)"}", link="${p.link || "(none)"}", photos attached: ${p.images}${files.length ? `, attached files: ${files.slice(0, 5).join(", ")}` : ""}${p.docText ? `\nText read from an attached document:\n${p.docText}` : ""}${earlier ? `\nEarlier in this check:\n${earlier}` : ""}`;
 }
 
 /** Bruno's reply as a verdict; unreadable output goes to a manager. */
