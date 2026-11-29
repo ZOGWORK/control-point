@@ -54,10 +54,6 @@ export function imageFilesFrom(data: { items?: ArrayLike<any> | null; files?: Ar
   return out;
 }
 
-/** The proof files on a paste or drop: photos and documents, from items
- *  (Chrome, Edge) or files (Safari, Firefox), without counting one twice.
- *  Anything else is left out — the caller says so instead of dropping it
- *  silently. */
 /** Every file in a paste/drop, unfiltered: the caller decides what to keep
   and says so out loud about the rest. Filtering here would swallow a
   dropped .zip silently (and an unhandled drop navigates the browser to it). */
