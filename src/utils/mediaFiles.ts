@@ -18,6 +18,25 @@ export function isVideoName(name?: string | null, path?: string | null): boolean
   return VIDEO_EXT.test(String(name || '')) || VIDEO_EXT.test(String(path || ''));
 }
 
+/** The document kinds a finish can be proved with (an invoice, an order
+ *  sheet, a spreadsheet): judged by MIME type, then by file name, since
+ *  some browsers report documents as application/octet-stream. */
+export const DOCUMENT_MIME = new Set([
+  'application/pdf', 'text/csv', 'text/plain', 'text/markdown',
+  'application/vnd.ms-excel', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+]);
+const DOCUMENT_EXT = /\.(pdf|csv|txt|md|markdown|xls|xlsx|doc|docx)$/i;
+
+/** A file the proof dialog accepts as a document (not a photo). */
+export function isProofDocument(file: File | null | undefined): boolean {
+  if (!file) return false;
+  return DOCUMENT_MIME.has(String(file.type || '').toLowerCase()) || DOCUMENT_EXT.test(String(file.name || ''));
+}
+
+/** What the proof file picker accepts: photos plus the documents above. */
+export const PROOF_FILE_ACCEPT = 'image/*,.pdf,.csv,.xls,.xlsx,.doc,.docx,.txt,.md';
+
 /** The image files on a paste or drop: from items (Chrome, Edge) or files
  *  (Safari, Firefox), without counting one twice. */
 export function imageFilesFrom(data: { items?: ArrayLike<any> | null; files?: ArrayLike<File> | null } | null | undefined): File[] {
@@ -25,6 +44,25 @@ export function imageFilesFrom(data: { items?: ArrayLike<any> | null; files?: Ar
   const seen = new Set<string>();
   const add = (f: File | null | undefined) => {
     if (!f || !String(f.type || '').startsWith('image/')) return;
+    const key = `${f.name}|${f.size}|${f.type}|${f.lastModified}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(f);
+  };
+  for (const item of Array.from(data?.items || [])) if (item?.kind === 'file') add(item.getAsFile?.());
+  for (const f of Array.from(data?.files || [])) add(f);
+  return out;
+}
+
+/** The proof files on a paste or drop: photos and documents, from items
+ *  (Chrome, Edge) or files (Safari, Firefox), without counting one twice.
+ *  Anything else is left out — the caller says so instead of dropping it
+ *  silently. */
+export function proofFilesFrom(data: { items?: ArrayLike<any> | null; files?: ArrayLike<File> | null } | null | undefined): File[] {
+  const out: File[] = [];
+  const seen = new Set<string>();
+  const add = (f: File | null | undefined) => {
+    if (!f || (!String(f.type || '').startsWith('image/') && !isProofDocument(f))) return;
     const key = `${f.name}|${f.size}|${f.type}|${f.lastModified}`;
     if (seen.has(key)) return;
     seen.add(key);
