@@ -651,8 +651,10 @@ export default function App() {
   const [completionFiles, setCompletionFiles] = useState<File[]>([]);
   const [completing, setCompleting] = useState(false);
   // Bruno reads the proof first (POST /verify-proof): a pass counts at once,
-  // a thin one gets one question back (two at most), and anything else, or
-  // Bruno being unavailable, goes to a manager to review.
+  // a thin one gets one question back, and anything else, or Bruno being
+  // unavailable, goes to a manager to review. He can also be skipped
+  // outright: "Send to a manager instead" finishes the task for review
+  // with no check at all.
   const [verifyingProof, setVerifyingProof] = useState(false);
   const [proofQuestion, setProofQuestion] = useState<string | null>(null);
   const proofFollowups = useRef<{ q: string; a: string }[]>([]);
@@ -725,10 +727,25 @@ export default function App() {
     setVerifyingProof(true);
     let checkId: string | null = null;
     try {
+      // The proof itself goes with the check, so Bruno reads the screenshots
+      // (and an attached PDF) instead of guessing from a file count. Only
+      // the first two photos and the first document are sent for reading;
+      // the full file list and counts travel as fields, so the check still
+      // covers the exact proof /complete will store.
+      const imageFiles = completionFiles.filter((f) => f.type.startsWith('image/'));
+      const docFiles = completionFiles.filter((f) => !f.type.startsWith('image/'));
+      const form = new FormData();
+      form.append('notes', notes);
+      form.append('link', link);
+      form.append('followups', JSON.stringify(proofFollowups.current));
+      form.append('fileNames', JSON.stringify(completionFiles.map((f) => f.name)));
+      form.append('imageCount', String(imageFiles.length));
+      form.append('fileCount', String(completionFiles.length));
+      for (const f of imageFiles.slice(0, 2)) form.append('images', f);
+      if (docFiles.length) form.append('images', docFiles[0]);
       const res = await apiFetch(`/api/tasks/${completingTask.id}/verify-proof`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ notes, link, imageCount: Math.min(completionFiles.length, 5), followups: proofFollowups.current }),
+        body: form,
       });
       const v: any = await res.json().catch(() => ({}));
       if (gen !== completionGen.current) return;
@@ -736,11 +753,11 @@ export default function App() {
         notify(v.error || 'Could not check the proof.', 'error');
         return;
       }
-      if (v.verdict === 'followup' && proofFollowups.current.length < 2) {
+      if (v.verdict === 'followup' && proofFollowups.current.length < 1) {
         setProofQuestion(v.message || 'Can you say a bit more about what you actually did?');
         return;
       }
-      // A pass, a flag, the last follow-up, or Bruno unavailable: finish it.
+      // A pass, a flag, the one follow-up, or Bruno unavailable: finish it.
       // The server decides the review from the check it issued.
       checkId = typeof v.check_id === 'string' ? v.check_id : null;
     } catch {
@@ -751,6 +768,12 @@ export default function App() {
     }
     setProofQuestion(null);
     await submitCompletion(checkId);
+  };
+  /** Skip Bruno's check entirely: the finish goes straight to a manager. */
+  const handleOverrideComplete = async () => {
+    if (!completingTask || completing || verifyingProof) return;
+    setProofQuestion(null);
+    await submitCompletion(null);
   };
   const [budget, setBudget] = useState<BudgetItem[]>([]);
   const [outreach, setOutreach] = useState<OutreachEvent[]>([]);
@@ -2696,6 +2719,7 @@ export default function App() {
           verifying={verifyingProof}
           aiQuestion={proofQuestion}
           onSubmit={handleCompleteTask}
+          onOverride={handleOverrideComplete}
           onClose={closeCompleteDialog}
         />
       )}
