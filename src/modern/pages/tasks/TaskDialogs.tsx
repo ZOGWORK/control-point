@@ -8,7 +8,7 @@ import {
 } from '../../../components/ui-kit';
 import type { useTasksController } from '../../../components/tasks/useTasksController';
 import { notify } from '../../../components/dialog';
-import { isProofDocument, PROOF_FILE_ACCEPT, proofFilesFrom, toWebImage } from '../../../utils/mediaFiles';
+import { allFilesFrom, isProofDocument, PROOF_FILE_ACCEPT, toWebImage } from '../../../utils/mediaFiles';
 
 type Ctl = ReturnType<typeof useTasksController>;
 
@@ -178,13 +178,17 @@ export function CompletionDialog({ task, notes, onNotesChange, link, onLinkChang
     <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
       <DialogContent
         onPaste={(e: React.ClipboardEvent) => {
-          const found = proofFilesFrom(e.clipboardData);
+          // Raw files, not pre-filtered: addFiles refuses unsupported ones
+          // out loud instead of the paste vanishing silently.
+          const found = allFilesFrom(e.clipboardData);
           if (found.length) { e.preventDefault(); void addFiles(found); }
         }}
         onDragOver={(e: React.DragEvent) => { if (Array.from(e.dataTransfer?.types || []).includes('Files')) { e.preventDefault(); setDragging(true); } }}
         onDragLeave={(e: React.DragEvent) => { if (e.currentTarget === e.target) setDragging(false); }}
         onDrop={(e: React.DragEvent) => {
-          const found = proofFilesFrom(e.dataTransfer);
+          // Raw files, and always preventDefault when files were dropped:
+          // otherwise an unsupported drop navigates the browser to the file.
+          const found = allFilesFrom(e.dataTransfer);
           setDragging(false);
           if (found.length) { e.preventDefault(); void addFiles(found); }
         }}
