@@ -58,11 +58,14 @@ export function imageFilesFrom(data: { items?: ArrayLike<any> | null; files?: Ar
  *  (Chrome, Edge) or files (Safari, Firefox), without counting one twice.
  *  Anything else is left out — the caller says so instead of dropping it
  *  silently. */
-export function proofFilesFrom(data: { items?: ArrayLike<any> | null; files?: ArrayLike<File> | null } | null | undefined): File[] {
+/** Every file in a paste/drop, unfiltered: the caller decides what to keep
+  and says so out loud about the rest. Filtering here would swallow a
+  dropped .zip silently (and an unhandled drop navigates the browser to it). */
+export function allFilesFrom(data: { items?: ArrayLike<any> | null; files?: ArrayLike<File> | null } | null | undefined): File[] {
   const out: File[] = [];
   const seen = new Set<string>();
   const add = (f: File | null | undefined) => {
-    if (!f || (!String(f.type || '').startsWith('image/') && !isProofDocument(f))) return;
+    if (!f) return;
     const key = `${f.name}|${f.size}|${f.type}|${f.lastModified}`;
     if (seen.has(key)) return;
     seen.add(key);
