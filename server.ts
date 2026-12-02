@@ -83,6 +83,7 @@ import { extractRememberBlocks, isDuplicateFact, memoryPromptBlock, nudgeText, l
 import { quoteUntrusted } from "./server/scoutingContext.js";
 import { serveDist } from "./server/staticAssets.js";
 import { createSharedAccounts, internalKeyFrom, isHandoffState, isScoutVia, scoutOriginFrom, type ScoutSignin } from "./server/sharedAccounts.js";
+import { runAgentStep } from "./server/brunoDiscordAgent.js";
 import { createReliabilityClient } from "./server/scoutReliability.js";
 import { createTeamVideosClient } from "./server/scoutTeamVideos.js";
 import { deleteAgeSql, isAdult, setAdult } from "./server/ageConfirm.js";
@@ -2397,6 +2398,18 @@ async function startServer() {
       } catch (err: any) {
         const quota = isQuotaError(err) || isAnthropicQuotaError(err);
         logAiUsage(0, null, usage, 0, 0, quota ? "quota" : "error", err?.aiProvider || "gemini", endpoint);
+        throw err;
+      }
+    },
+    // Scout's Discord agent, one model step at a time (server/brunoDiscordAgent.ts): Anthropic with tools, logged
+    // under the system actor like the other system jobs.
+    brunoAgentStep: async (packet, signal) => {
+      try {
+        const r = await runAgentStep(process.env, packet, fetch, signal);
+        logAiUsage(0, null, { promptTokens: r.usage.inputTokens, responseTokens: r.usage.outputTokens }, 0, 0, "ok", "anthropic", "discord-agent");
+        return r;
+      } catch (err: any) {
+        logAiUsage(0, null, null, 0, 0, err?.status === 429 ? "quota" : "error", "anthropic", "discord-agent");
         throw err;
       }
     },
