@@ -151,6 +151,29 @@
  *     503 { error: "ai_unavailable" }
  *     Same aiChat path (offline, system actor), logged in ai_usage as endpoint "discord-chat".
  *
+ * One step of Scout's Discord agent (Scout runs the loop and the tools beside its data; this is the model call):
+ *
+ *   POST /internal/bruno/agent-step   (server/brunoDiscordAgent.ts)
+ *     body: { system: string (1..40,000),
+ *             messages: [{ role: "user" | "assistant", content: string | block[] }] (1..80, user first and last,
+ *               roles alternating): blocks are { type: "text", text }, { type: "image", source: { type: "url",
+ *               url } } (a Discord attachment link, user only, 4 in all), { type: "tool_use", id, name, input }
+ *               (assistant only, a tool in `tools`) and { type: "tool_result", tool_use_id, content: string,
+ *               is_error? } (user only, answering every call of the turn before it),
+ *             tools: [{ name: /^[a-z][a-z0-9_]{0,39}$/, description, input_schema: { type: "object", … } }] (0..40),
+ *             maxTokens?: 64..4,096 (2,000), effort?: "low" | "medium" | "high" ("medium") }
+ *       900,000 characters of JSON in all.
+ *     200 { content: ({ type: "text", text } | { type: "tool_use", id, name, input })[], stopReason, model,
+ *           usage: { inputTokens, outputTokens, cacheReadTokens } }   the model's next turn; Scout runs its tool
+ *       calls and asks again, or posts the text.
+ *     400 { error: "invalid_packet", field }
+ *     429 { error: "rate_limited" }            over 20,000 steps in the last hour, or Anthropic's own limit
+ *     502 { error: "ai_failed" | "ai_refused" }
+ *     503 { error: "ai_unavailable" }          no Anthropic key
+ *     504 { error: "ai_timeout" }
+ *     Anthropic only, the model set by BRUNO_AGENT_MODEL (claude-opus-5-5 by default), the system prompt and tools
+ *     prompt-cached; logged in ai_usage as endpoint "discord-agent" under the system actor.
+ *
  * Continue with Control Scout (Control Point's sign-in and Get Started; the reverse of the hand-off):
  *
  *   GET /api/auth/control-scout?intent=… (server.ts) binds a state to this browser (the usual
@@ -184,6 +207,7 @@ import { RateLimiter, clientIp, limit, normEmail } from "./rateLimit.js";
 import { POWER_RANKINGS_SYSTEM, buildPowerRankingsPrompt, parsePowerRankingsOutput, validatePacket } from "./brunoPowerRankings.js";
 import { SEARCH_ANSWER_SYSTEM, buildSearchAnswerPrompt, parseSearchAnswerOutput, validateAnswerPacket } from "./brunoSearchAnswer.js";
 import { DISCORD_CHAT_SYSTEM, buildChatPrompt, parseChatOutput, validateChatPacket } from "./brunoDiscordChat.js";
+import { AgentStepError, validateAgentPacket, type AgentPacket, type AgentStepAnswer } from "./brunoDiscordAgent.js";
 
 export interface SharedAccountDeps {
   dbGet: (sql: string, ...args: any[]) => Promise<any>;
@@ -202,6 +226,12 @@ export interface SharedAccountDeps {
    * Scout asks for it streamed); `signal`: stop the model call (Scout went away).
    */
   brunoWrite?: (job: { endpoint: string; system: string; user: string; maxTokens: number; onChunk?: (text: string) => void; signal?: AbortSignal }) => Promise<string>;
+  /**
+   * One step of Scout's Discord agent (server/brunoDiscordAgent.ts runAgentStep, logged in ai_usage as "discord-agent"
+   * under the system actor). Throws an AgentStepError (its status is the route's). Unset → the agent-step route
+   * answers 503. `signal`: Scout went away, so the model call stops.
+   */
+  brunoAgentStep?: (packet: AgentPacket, signal?: AbortSignal) => Promise<AgentStepAnswer>;
   /**
    * Control Point's stored_files helpers for profile pictures (server.ts wires them lazily: they're
    * declared after this module is built and only called per request). Unset → GET/PUT avatar
@@ -313,6 +343,11 @@ export const DISCORD_CHAT_RATE = { max: 6000, windowMs: 60 * 60 * 1000 };
 /** Room for a long answer (a scouting report, a three-team comparison: up to 3,800 characters) as JSON, so it's never
  *  cut off mid-string. */
 export const DISCORD_CHAT_MAX_TOKENS = 1800;
+/** The JSON body limit for /internal/bruno/agent-step: a long reply chain with its tool results (MAX_AGENT_PACKET
+ *  characters, escaped and in UTF-8). */
+export const AGENT_STEP_BODY_LIMIT = "2mb";
+/** Calls per hour to /internal/bruno/agent-step: a ceiling against a runaway loop only (an answer takes a few steps). */
+export const AGENT_STEP_RATE = { max: 20_000, windowMs: 60 * 60 * 1000 };
 export const HANDOFF_TTL_MS = 2 * 60 * 1000;
 export const MIN_INTERNAL_KEY_LENGTH = 32;
 export const MAX_DISPLAY_NAME = 100;
@@ -666,6 +701,7 @@ export function createSharedAccounts(deps: SharedAccountDeps) {
     // first so the packet reaches validateChatPacket (a clear invalid_packet) instead of a 413 at 16 KB; every other
     // route keeps the small limit (the parser below skips a body already read).
     router.use("/bruno/discord-chat", express.json({ limit: DISCORD_CHAT_BODY_LIMIT }));
+    router.use("/bruno/agent-step", express.json({ limit: AGENT_STEP_BODY_LIMIT }));
     router.use(express.json({ limit: "16kb" }));
     router.use((_req, res, next) => { res.setHeader("Cache-Control", "no-store"); next(); });
 
@@ -957,6 +993,30 @@ export function createSharedAccounts(deps: SharedAccountDeps) {
       } catch {
         console.warn(`[shared-accounts] discord-chat: malformed AI output (${raw.length} chars)`);
         res.status(502).json({ error: "malformed_output" });
+      }
+    });
+
+    // Scout's Discord agent: one model step of the loop Scout runs beside its own data (server/brunoDiscordAgent.ts).
+    const agentLimiter = new RateLimiter(now);
+    router.post("/bruno/agent-step", async (req, res) => {
+      const packet = validateAgentPacket(req.body);
+      if (!packet.ok) return res.status(400).json({ error: "invalid_packet", field: packet.error });
+      if (!deps.brunoAgentStep) return res.status(503).json({ error: "ai_unavailable" });
+      const wait = agentLimiter.hit("bruno-agent-step", AGENT_STEP_RATE);
+      if (wait > 0) {
+        res.setHeader("Retry-After", String(wait));
+        return res.status(429).json({ error: "rate_limited" });
+      }
+      // Scout gave up on this step (its own clock ran out): stop paying for the rest of it.
+      const stop = new AbortController();
+      res.on("close", () => { if (!res.writableEnded) stop.abort(); });
+      try {
+        res.json(await deps.brunoAgentStep(packet.value!, stop.signal));
+      } catch (err: any) {
+        const status = err instanceof AgentStepError ? err.status : 502;
+        const code = err instanceof AgentStepError ? err.code : "ai_failed";
+        console.warn("[shared-accounts] agent-step:", String(err?.message || err).slice(0, 200));
+        if (!res.headersSent) res.status(status).json({ error: code });
       }
     });
 
