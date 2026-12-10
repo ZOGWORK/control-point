@@ -306,7 +306,7 @@ const navItems = [
   { id: 'dashboard', path: 'dashboard', labelKey: 'nav.dashboard', icon: LayoutDashboard, pinned: true },
   { id: 'chat', path: 'chat', labelKey: 'nav.messaging', icon: MessageSquare, pinned: true },
   { id: 'stats', path: 'stats', labelKey: 'nav.teamStats', icon: Trophy, group: 'Compete' },
-  { id: 'predict', path: 'predict', labelKey: 'nav.predict', icon: Sparkles, group: 'Compete', badge: 'beta' },
+  { id: 'predict', path: 'predict', labelKey: 'nav.predict', icon: Sparkles, group: 'Compete' },
   {
     // Roles moved to Settings → Roles; the sidebar keeps the directory.
     id: 'teams', path: 'teams', labelKey: 'nav.members', icon: Users, group: 'Team',
