@@ -6,7 +6,8 @@
  * controlscout.org's own JSON, an `open_page` for any link a person sends), runs them, checks every number in the
  * answer against what they returned, and posts. What it can't do is call the model, because the model keys live
  * here. So each step of its loop is one call to this route: the system prompt, the conversation so far (the person's
- * messages, the model's tool calls and Scout's tool results, images a person attached) and the tool definitions go in;
+ * messages, the model's tool calls and Scout's tool results, images a person attached, a scan's page pictures) and the
+ * tool definitions go in;
  * the model's next turn (text and/or tool calls) comes back. Nothing is run here and nothing is kept.
  *
  * Anthropic only (native tool use; Gemini's tool format differs and the chat path keeps its Gemini-first policy).
@@ -24,12 +25,19 @@ export const MAX_AGENT_MESSAGES = 80;
 export const MAX_AGENT_TOOLS = 40;
 export const MAX_AGENT_TOOL_SCHEMA = 6_000;
 export const MAX_AGENT_TEXT = 60_000;
-/** The whole packet as JSON: a long reply chain with a few big tool results (an event's field, a ranking page). */
-export const MAX_AGENT_PACKET = 900_000;
+/** The whole packet as JSON: a long reply chain with its tool results, and a scan's page pictures (image bytes). */
+export const MAX_AGENT_PACKET = 1_600_000;
 export const MAX_AGENT_IMAGES = 4;
+/** One image sent as bytes, base64: a page of a scanned PDF (Scout caps a page at 300 KB of JPEG). */
+export const MAX_AGENT_IMAGE_DATA = 420_000;
+/** All the image bytes of one packet together: two or three pages, never a photo album. */
+export const MAX_AGENT_IMAGES_DATA = 1_050_000;
 export const MAX_AGENT_OUTPUT_TOKENS = 4096;
-/** Images may only be Discord's own attachment links: the model fetches them, so nothing else may be named. */
+/** A linked image may only be Discord's own attachment link: the model fetches it, so nothing else may be named. */
 const IMAGE_HOSTS = /^https:\/\/(?:cdn\.discordapp\.com|media\.discordapp\.net)\//;
+/** The picture types the model takes, and the shape of base64 as JSON carries it. */
+const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const TOOL_ID = /^[A-Za-z0-9_-]{1,80}$/;
 
@@ -39,7 +47,7 @@ const jsonSize = (v: unknown) => { try { return JSON.stringify(v).length; } catc
 
 export type AgentBlock =
   | { type: "text"; text: string }
-  | { type: "image"; source: { type: "url"; url: string } }
+  | { type: "image"; source: { type: "url"; url: string } | { type: "base64"; media_type: string; data: string } }
   | { type: "tool_use"; id: string; name: string; input: Obj }
   | { type: "tool_result"; tool_use_id: string; content: string; is_error?: boolean };
 export interface AgentMessage { role: "user" | "assistant"; content: AgentBlock[] }
@@ -65,8 +73,18 @@ function checkBlock(b: unknown, role: "user" | "assistant", where: string): { ok
   }
   if (b.type === "image" && role === "user") {
     const s = b.source as Obj | undefined;
-    if (!isObj(s) || s.type !== "url" || typeof s.url !== "string" || s.url.length > 2000 || !IMAGE_HOSTS.test(s.url)) return { ok: false, error: where };
-    return { ok: true, block: { type: "image", source: { type: "url", url: s.url } } };
+    if (!isObj(s)) return { ok: false, error: where };
+    if (s.type === "url") {
+      if (typeof s.url !== "string" || s.url.length > 2000 || !IMAGE_HOSTS.test(s.url)) return { ok: false, error: where };
+      return { ok: true, block: { type: "image", source: { type: "url", url: s.url } } };
+    }
+    // A page of a scanned PDF has no Discord link of its own: Scout sends the picture's own bytes, under a cap.
+    if (s.type === "base64") {
+      if (typeof s.media_type !== "string" || !IMAGE_TYPES.has(s.media_type)) return { ok: false, error: where };
+      if (typeof s.data !== "string" || !s.data || s.data.length > MAX_AGENT_IMAGE_DATA || !BASE64.test(s.data)) return { ok: false, error: where };
+      return { ok: true, block: { type: "image", source: { type: "base64", media_type: s.media_type, data: s.data } } };
+    }
+    return { ok: false, error: where };
   }
   if (b.type === "tool_use" && role === "assistant") {
     if (typeof b.id !== "string" || !TOOL_ID.test(b.id) || typeof b.name !== "string" || !TOOL_NAME.test(b.name) || !isObj(b.input) || jsonSize(b.input) > 4000) return { ok: false, error: where };
@@ -104,6 +122,7 @@ export function validateAgentPacket(body: unknown): { ok: true; value: AgentPack
   if (!Array.isArray(messages) || !messages.length || messages.length > MAX_AGENT_MESSAGES) return { ok: false, error: "messages" };
   const out: AgentMessage[] = [];
   let images = 0;
+  let imageData = 0;
   for (const [i, m] of messages.entries()) {
     if (!isObj(m) || (m.role !== "user" && m.role !== "assistant")) return { ok: false, error: `messages[${i}]` };
     const raw = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content;
@@ -112,7 +131,13 @@ export function validateAgentPacket(body: unknown): { ok: true; value: AgentPack
     for (const [j, b] of raw.entries()) {
       const r = checkBlock(b, m.role, `messages[${i}].content[${j}]`);
       if (!r.ok) return { ok: false, error: r.error };
-      if (r.block.type === "image" && ++images > MAX_AGENT_IMAGES) return { ok: false, error: `messages[${i}].content[${j}]` };
+      if (r.block.type === "image") {
+        if (++images > MAX_AGENT_IMAGES) return { ok: false, error: `messages[${i}].content[${j}]` };
+        if (r.block.source.type === "base64") {
+          imageData += r.block.source.data.length;
+          if (imageData > MAX_AGENT_IMAGES_DATA) return { ok: false, error: `messages[${i}].content[${j}]` };
+        }
+      }
       if (r.block.type === "tool_use" && !seen.has(r.block.name)) return { ok: false, error: `messages[${i}].content[${j}]` };
       content.push(r.block);
     }

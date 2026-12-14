@@ -6,7 +6,7 @@ import http from "http";
 import express from "express";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { createSharedAccounts } from "../sharedAccounts";
-import { AgentStepError, DEFAULT_AGENT_MODEL, MAX_AGENT_IMAGES, agentRequest, runAgentStep, validateAgentPacket } from "../brunoDiscordAgent";
+import { AgentStepError, DEFAULT_AGENT_MODEL, MAX_AGENT_IMAGE_DATA, MAX_AGENT_IMAGES, agentRequest, runAgentStep, validateAgentPacket } from "../brunoDiscordAgent";
 
 const KEY = "test-internal-key-0123456789-abcdefghijklmnop";
 const TOOL = { name: "open_page", description: "Read a controlscout.org page.", input_schema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } };
@@ -89,12 +89,24 @@ describe("validateAgentPacket", () => {
     expect(validateAgentPacket(msgs({ role: "user", content: "a" }, { role: "user", content: "b" })).ok).toBe(false);
     expect(validateAgentPacket(msgs({ role: "user", content: "a" }, { role: "assistant", content: "b" })).ok).toBe(false);
   });
-  it("takes images only as Discord attachment links, in user turns, at most four", () => {
+  it("takes images as Discord links, in user turns, at most four", () => {
     const img = (url: string) => ({ type: "image", source: { type: "url", url } });
     expect(validateAgentPacket(msgs({ role: "user", content: [img("https://cdn.discordapp.com/attachments/1/2/a.png"), { type: "text", text: "read this" }] })).ok).toBe(true);
     expect(validateAgentPacket(msgs({ role: "user", content: [img("https://evil.example/a.png")] })).ok).toBe(false);
     const many = Array.from({ length: MAX_AGENT_IMAGES + 1 }, () => img("https://media.discordapp.net/attachments/1/2/a.png"));
     expect(validateAgentPacket(msgs({ role: "user", content: many })).ok).toBe(false);
+  });
+  it("takes a page picture as its own bytes, base64, under a cap for each and for all of them", () => {
+    const pic = (media_type: string, data: string) => ({ type: "image", source: { type: "base64", media_type, data } });
+    expect(validateAgentPacket(msgs({ role: "user", content: [pic("image/jpeg", "AQID"), { type: "text", text: "read this" }] })).ok).toBe(true);
+    // Three full pages fit: a scan of a scouting sheet, read the way a person reads it.
+    const pages = Array.from({ length: 3 }, () => pic("image/jpeg", "A".repeat(300_000)));
+    expect(validateAgentPacket(msgs({ role: "user", content: pages })).ok).toBe(true);
+    expect(validateAgentPacket(msgs({ role: "user", content: [pic("application/pdf", "AQID")] })).ok).toBe(false);
+    expect(validateAgentPacket(msgs({ role: "user", content: [pic("image/jpeg", "not base64!")] })).ok).toBe(false);
+    expect(validateAgentPacket(msgs({ role: "user", content: [pic("image/jpeg", "A".repeat(MAX_AGENT_IMAGE_DATA + 1))] })).ok).toBe(false);
+    // Four full pages do not: the pictures together have their own ceiling.
+    expect(validateAgentPacket(msgs({ role: "user", content: Array.from({ length: 4 }, () => pic("image/jpeg", "A".repeat(300_000))) })).ok).toBe(false);
   });
   it("bounds tools, tokens and effort, and drops unknown fields", () => {
     expect(validateAgentPacket(packet({ tools: [TOOL, TOOL] })).ok).toBe(false);
