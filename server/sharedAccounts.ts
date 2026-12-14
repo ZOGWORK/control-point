@@ -157,12 +157,14 @@
  *     body: { system: string (1..40,000),
  *             messages: [{ role: "user" | "assistant", content: string | block[] }] (1..80, user first and last,
  *               roles alternating): blocks are { type: "text", text }, { type: "image", source: { type: "url",
- *               url } } (a Discord attachment link, user only, 4 in all), { type: "tool_use", id, name, input }
+ *               url } } (a Discord attachment link) or { type: "image", source: { type: "base64", media_type,
+ *               data } } (a picture's own bytes, e.g. a scanned PDF's page), user only, 4 in all and 1,050,000
+ *               base64 characters together, { type: "tool_use", id, name, input }
  *               (assistant only, a tool in `tools`) and { type: "tool_result", tool_use_id, content: string,
  *               is_error? } (user only, answering every call of the turn before it),
  *             tools: [{ name: /^[a-z][a-z0-9_]{0,39}$/, description, input_schema: { type: "object", … } }] (0..40),
  *             maxTokens?: 64..4,096 (2,000), effort?: "low" | "medium" | "high" ("medium") }
- *       900,000 characters of JSON in all.
+ *       1,600,000 characters of JSON in all.
  *     200 { content: ({ type: "text", text } | { type: "tool_use", id, name, input })[], stopReason, model,
  *           usage: { inputTokens, outputTokens, cacheReadTokens } }   the model's next turn; Scout runs its tool
  *       calls and asks again, or posts the text.
