@@ -126,6 +126,8 @@ export function serveDist(app: express.Express, distDir: string, opts: { csp?: {
       const rel = "/" + path.relative(root, filePath).split(path.sep).join("/");
       res.setHeader("Cache-Control", cacheControlFor(rel));
       res.setHeader("Vary", "Accept-Encoding");
+      // Mail apps load the emails' fonts from here (email-verify.ts), from another origin.
+      if (rel.startsWith("/fonts/") && rel.endsWith(".woff2")) res.setHeader("Access-Control-Allow-Origin", "*");
     },
   }));
 
