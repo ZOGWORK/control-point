@@ -5367,7 +5367,7 @@ async function startServer() {
       const html = emailTemplate({
         preheader: `You're in ${team.name} on Control Point`,
         title: `You're in ${team.name}`,
-        intro: `Your request to join <strong>${escapeHtml(team.name)}</strong> was approved. Sign in with this email — if you haven't set a password yet, we'll email you a code to set one (or use Google, Discord or GitHub).`,
+        intro: `Your request to join <strong>${escapeHtml(team.name)}</strong> was approved. Sign in with this email. If you haven't set a password yet, we'll email you a code to set one, or use Google, Discord or GitHub.`,
         cta: { label: "Open Control Point", href: appUrl("/") },
         footnote: "You received this because you asked to join this workspace.",
       });

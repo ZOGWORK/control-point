@@ -22,6 +22,8 @@ beforeAll(async () => {
   writeFileSync(join(dir, "assets", "index-abc.js.br"), brotliCompressSync(Buffer.from(JS)));
   writeFileSync(join(dir, "assets", "index-abc.js.gz"), gzipSync(Buffer.from(JS)));
   writeFileSync(join(dir, "icon.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  mkdirSync(join(dir, "fonts"));
+  writeFileSync(join(dir, "fonts", "IBMPlexSans.woff2"), "wOF2");
   writeFileSync(join(dir, "apple-touch-icon.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d]));
   writeFileSync(join(tmpdir(), "cp-secret.txt"), "secret");
   const app = express();
@@ -159,5 +161,12 @@ describe("serveDist", () => {
     const r = await raw("/favicon.ico");
     expect(r.status).toBe(301);
     expect(r.headers.location).toBe("/favicon.png");
+  });
+});
+
+describe("email fonts", () => {
+  it("fonts carry Access-Control-Allow-Origin so mail apps can load them; other files don't", async () => {
+    expect((await raw("/fonts/IBMPlexSans.woff2")).headers["access-control-allow-origin"]).toBe("*");
+    expect((await raw("/icon.png")).headers["access-control-allow-origin"]).toBeUndefined();
   });
 });

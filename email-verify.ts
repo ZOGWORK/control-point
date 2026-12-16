@@ -51,20 +51,63 @@ export function hashCode(code: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Email templates (2026 redesign, phase 9d). Table-based layout with inline
-// styles so it renders the same in Gmail, Outlook and Apple Mail: a light card
-// with the Control Point mark, a hidden preheader (the inbox preview line),
-// the message, an optional code or button, and a footer that says why the
-// email was sent. Every dynamic value is escaped. Classic Outlook ignores
-// max-width, so a fixed 520px ghost table (Outlook-only) keeps it compact.
+// Email templates. The app's own look, as an email: a card on the page, the
+// app icon and name over it; IBM Plex Sans Condensed for titles and code
+// digits, IBM Plex Sans for text (the same pair Control Scout's emails use,
+// served from our own site); the slate-blue accent for the one thing to act
+// on. No colour bands, made-up logo tiles, arrows on buttons or middle dots
+// between facts: a gap, a comma or a word does that job.
+//
+// Light or dark follows the reader's mail app. The light look is all inline,
+// so every client shows it; mail apps that honour prefers-color-scheme (Apple
+// Mail, iOS Mail, Outlook for Mac and iOS) get the app's dark theme: every
+// coloured element carries a class per colour role (c- text, b- background,
+// l- border) that the dark <style> re-colours. The app icon is dark in both.
+//
+// Email-client rules kept: tables and inline styles; three <style> blocks
+// (fonts, dark, phone), apart because Gmail drops a whole block it can't
+// read; a fixed 560px ghost table for classic Outlook, which ignores
+// max-width. Every dynamic value is escaped.
 // ---------------------------------------------------------------------------
 
-const BRAND = "#ffc700";
-const INK = "#09090b";
-const MUTED = "#52525b";
-const FAINT = "#a1a1aa";
-const LINE = "#e4e4e7";
-const FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+/** The app's Light tokens (src/index.css .light) and their Dark twins. */
+export const EMAIL_LIGHT = {
+  page: "#f4f4f5", card: "#ffffff", raised: "#fafafa", line: "#e4e4e7", cell: "#d4d4d8",
+  text: "#18181b", body: "#3f3f46", muted: "#71717a", accent: "#3f5a96", accentInk: "#ffffff",
+};
+export const EMAIL_DARK: typeof EMAIL_LIGHT = {
+  page: "#0a0a0b", card: "#0e0e10", raised: "#161618", line: "#222226", cell: "#2a2a31",
+  text: "#f4f4f5", body: "#c9c9d1", muted: "#a1a1aa", accent: "#a3b6e0", accentInk: "#141a2b",
+};
+type Role = keyof typeof EMAIL_LIGHT;
+const C = EMAIL_LIGHT;
+const ROLES = Object.keys(EMAIL_LIGHT) as Role[];
+
+const FONT = "'IBM Plex Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Helvetica,Arial,sans-serif";
+const DISPLAY = "'IBM Plex Sans Condensed','IBM Plex Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,sans-serif";
+/** The email fonts as the site serves them (public/fonts, with Access-Control-Allow-Origin for mail apps). */
+export const EMAIL_FONT_FILES = { text: "/fonts/IBMPlexSans.woff2", display: "/fonts/IBMPlexSansCondensed-600.woff2" };
+/** The app icon (public/logo.png, rounded), 96 px drawn at 32. */
+export const EMAIL_ICON = { src: "/email/icon.png", size: 32 };
+
+const TABLE = `role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"`;
+
+/** An element's class and style: `style` first, then each colour role's light value inline with its class. */
+function att(r: { c?: Role; b?: Role; l?: Role }, style = "", cls = ""): string {
+  const classes = [r.c && `c-${r.c}`, r.b && `b-${r.b}`, r.l && `l-${r.l}`, cls].filter(Boolean).join(" ");
+  const css = [style, r.c && `color:${C[r.c]}`, r.b && `background:${C[r.b]}`, r.l && `border-color:${C[r.l]}`].filter(Boolean).join(";");
+  return `${classes ? ` class="${classes}"` : ""} style="${css}"`;
+}
+
+const DARK_CSS = [
+  ROLES.map((r) => `.c-${r}{color:${EMAIL_DARK[r]}!important}`).join(""),
+  ROLES.map((r) => `.b-${r}{background:${EMAIL_DARK[r]}!important}`).join(""),
+  ROLES.map((r) => `.l-${r}{border-color:${EMAIL_DARK[r]}!important}`).join(""),
+].join("\n");
+const PHONE_CSS = `.cs-outer{padding:24px 10px 32px!important}.cs-card{padding:28px 20px 26px!important}.cs-h1{font-size:24px!important;line-height:30px!important}
+.cs-dg{width:40px!important;height:52px!important;line-height:52px!important;font-size:28px!important;margin-right:4px!important}.cs-dgap{margin-right:12px!important}
+.cs-fact{display:block!important;width:auto!important;border-left:0!important;padding:10px 16px 0!important}.cs-fact-last{padding-bottom:12px!important}`;
+const SMALL_CSS = `.cs-dg{width:34px!important;height:46px!important;line-height:46px!important;font-size:24px!important;margin-right:3px!important}.cs-dgap{margin-right:8px!important}`;
 
 /** Public app address for links in emails (APP_URL, else the production site). */
 export function appUrl(path = ""): string {
@@ -87,33 +130,40 @@ export interface EmailParts {
 }
 
 export function emailTemplate({ preheader, title, intro, body = "", cta, footnote }: EmailParts): string {
+  const site = appUrl();
+  const host = site.replace(/^https?:\/\//, "");
+  const face = (family: string, file: string, weight: string) => `@font-face{font-family:'${family}';font-style:normal;font-weight:${weight};font-display:swap;src:url(${escapeHtml(site + file)}) format('woff2')}`;
   const button = cta
-    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 4px;"><tr><td style="border-radius:10px;background:${INK};">
-<a href="${escapeHtml(cta.href)}" style="display:inline-block;padding:13px 22px;font-family:${FONT};font-size:15px;font-weight:600;color:#ffffff;text-decoration:none;border-radius:10px;">${escapeHtml(cta.label)} &rarr;</a>
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:28px 0 0"><tr><td${att({ b: "accent" }, "border-radius:8px")} bgcolor="${C.accent}">
+<a href="${escapeHtml(cta.href)}"${att({ c: "accentInk" }, `display:inline-block;padding:11px 18px;font-family:${FONT};font-size:14px;line-height:20px;font-weight:600;text-decoration:none;border-radius:8px`)}>${escapeHtml(cta.label)}</a>
 </td></tr></table>`
     : "";
-  const site = appUrl();
-  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><title>${escapeHtml(title)}</title></head>
-<body style="margin:0;padding:0;background:#f4f4f5;">
-<span style="display:none!important;visibility:hidden;opacity:0;color:transparent;height:0;width:0;overflow:hidden;mso-hide:all;">${escapeHtml(preheader)}</span>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f4f4f5;"><tr><td align="center" style="padding:32px 16px;">
-<!--[if mso]><table role="presentation" width="520" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:520px;">
-<tr><td style="padding:0 4px 16px;">
-<table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
-<td style="width:28px;height:28px;border-radius:8px;background:${BRAND};text-align:center;vertical-align:middle;font-family:${FONT};font-size:12px;font-weight:800;color:${INK};">CP</td>
-<td style="padding-left:10px;font-family:${FONT};font-size:15px;font-weight:700;color:${INK};">Control Point</td>
-</tr></table>
-</td></tr>
-<tr><td style="background:#ffffff;border:1px solid ${LINE};border-radius:16px;padding:32px 28px;">
-<div style="height:4px;width:44px;border-radius:4px;background:${BRAND};margin:0 0 20px;font-size:0;line-height:0;">&nbsp;</div>
-<h1 style="margin:0 0 10px;font-family:${FONT};font-size:22px;line-height:1.3;font-weight:700;color:${INK};">${escapeHtml(title)}</h1>
-<p style="margin:0;font-family:${FONT};font-size:15px;line-height:1.6;color:${MUTED};">${intro}</p>
+  const foot = (html: string) => `<p${att({ c: "muted" }, `margin:0 0 8px;font-family:${FONT};font-size:12px;line-height:18px`)}>${html}</p>`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="x-apple-disable-message-reformatting"><meta name="format-detection" content="telephone=no,date=no,address=no,email=no">
+<meta name="color-scheme" content="light dark"><meta name="supported-color-schemes" content="light dark"><title>${escapeHtml(title)}</title>
+<style>${face("IBM Plex Sans", EMAIL_FONT_FILES.text, "100 700")}${face("IBM Plex Sans Condensed", EMAIL_FONT_FILES.display, "600")}</style>
+<style>:root{color-scheme:light dark;supported-color-schemes:light dark}a{text-decoration:none}
+@media (prefers-color-scheme:dark){${DARK_CSS}}</style>
+<style>@media (max-width:520px){${PHONE_CSS}}@media (max-width:360px){${SMALL_CSS}}</style></head>
+<body${att({ b: "page" }, "margin:0;padding:0;-webkit-text-size-adjust:100%")}>
+<div style="display:none;max-height:0;max-width:0;overflow:hidden;opacity:0;mso-hide:all">${escapeHtml(preheader)}${"&#8199;&#847;".repeat(40)}</div>
+<table ${TABLE}${att({ b: "page" })} bgcolor="${C.page}"><tr><td align="center" class="cs-outer" style="padding:40px 16px 48px">
+<!--[if mso]><table role="presentation" width="560" align="center" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+<table ${TABLE} style="max-width:560px;text-align:left">
+<tr><td style="padding:0 4px 20px"><a href="${escapeHtml(site)}" style="text-decoration:none"><table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+<td valign="middle"><img src="${escapeHtml(site + EMAIL_ICON.src)}" width="${EMAIL_ICON.size}" height="${EMAIL_ICON.size}" alt="" style="display:block;width:${EMAIL_ICON.size}px;height:${EMAIL_ICON.size}px;border:0;border-radius:8px"></td>
+<td valign="middle"${att({ c: "text" }, `padding-left:10px;font-family:${DISPLAY};font-size:18px;line-height:24px;font-weight:600`)}>Control Point</td>
+</tr></table></a></td></tr>
+<tr><td${att({ b: "card", l: "line" }, "border:1px solid;border-radius:16px;padding:36px 40px 34px", "cs-card")} bgcolor="${C.card}">
+<h1${att({ c: "text" }, `margin:0;font-family:${DISPLAY};font-size:28px;line-height:34px;font-weight:600;letter-spacing:-0.2px`, "cs-h1")}>${escapeHtml(title)}</h1>
+<p${att({ c: "body" }, `margin:10px 0 0;font-family:${FONT};font-size:15px;line-height:24px`)}>${intro}</p>
 ${body}
 ${button}
 </td></tr>
-<tr><td style="padding:18px 8px 0;font-family:${FONT};font-size:12px;line-height:1.6;color:${FAINT};">
-${escapeHtml(footnote)}<br><a href="${escapeHtml(site)}" style="color:${FAINT};text-decoration:underline;">${escapeHtml(site.replace(/^https?:\/\//, ""))}</a> &middot; Mission control for robotics teams
+<tr><td style="padding:20px 4px 0">
+${foot(escapeHtml(footnote))}
+${foot(`Mission control for robotics teams at <a href="${escapeHtml(site)}"${att({ c: "muted" }, "text-decoration:underline")}>${escapeHtml(host)}</a>`)}
 </td></tr>
 </table>
 <!--[if mso]></td></tr></table><![endif]-->
@@ -121,21 +171,22 @@ ${escapeHtml(footnote)}<br><a href="${escapeHtml(site)}" style="color:${FAINT};t
 </body></html>`;
 }
 
-/** A six-digit code as separate tiles (easy to read, easy to type). */
+/** The code, one cell a digit, a wider gap at the middle, and how long it works under it. The cells are inline spans
+ *  with no space between them, so selecting the code copies exactly its digits; the label reads it digit by digit. */
 function codeTiles(code: string): string {
-  const cells = escapeHtml(code).split("").map((d) =>
-    `<td style="width:44px;height:54px;border:1px solid ${LINE};border-radius:10px;background:#fafafa;text-align:center;vertical-align:middle;font-family:'SFMono-Regular',Menlo,Consolas,monospace;font-size:26px;font-weight:700;color:${INK};">${d}</td>`
-  ).join(`<td style="width:6px;"></td>`);
-  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 8px;"><tr>${cells}</tr></table>`;
+  const half = Math.ceil(code.length / 2);
+  const cell = (d: string, i: number) => `<span${att({ b: "raised", l: "cell", c: "accent" }, `display:inline-block;width:50px;height:62px;line-height:62px;text-align:center;border:1px solid;border-radius:10px;margin-right:${i === code.length - 1 ? 0 : i === half - 1 ? 18 : 6}px;font-family:${DISPLAY};font-size:34px;font-weight:600;mso-line-height-rule:exactly`, i === half - 1 ? "cs-dg cs-dgap" : "cs-dg")}>${escapeHtml(d)}</span>`;
+  return `<div style="margin:26px 0 0"><div data-code="${escapeHtml(code)}" role="text" aria-label="Your code: ${escapeHtml([...code].join(" "))}" style="white-space:nowrap;-webkit-user-select:all;user-select:all">${[...code].map(cell).join("")}</div>
+<div${att({ c: "muted" }, `margin-top:12px;font-family:${FONT};font-size:13px;line-height:18px`)}>Works once, for the next ${VERIFY_CODE_TTL_MINUTES} minutes</div></div>`;
 }
 
 export type CodePurpose = "verify" | "reset";
 
 export function verificationEmailHtml(code: string): string {
   return emailTemplate({
-    preheader: `Your code is ${code}. It expires in ${VERIFY_CODE_TTL_MINUTES} minutes.`,
+    preheader: `Your code is ${code}. It works for ${VERIFY_CODE_TTL_MINUTES} minutes.`,
     title: "Confirm your email",
-    intro: `Enter this code in Control Point to finish creating your account. It expires in ${VERIFY_CODE_TTL_MINUTES} minutes.`,
+    intro: "Enter this code in Control Point to finish creating your account.",
     body: codeTiles(code),
     footnote: "You're getting this because someone signed up for Control Point with this address. If it wasn't you, ignore this email and no account will be created.",
   });
@@ -145,12 +196,11 @@ export function resetEmailHtml(code: string): string {
   return emailTemplate({
     preheader: `Your password reset code is ${code}.`,
     title: "Reset your password",
-    intro: `Enter this code in Control Point, then choose a new password. It expires in ${VERIFY_CODE_TTL_MINUTES} minutes.`,
+    intro: "Enter this code in Control Point, then choose a new password.",
     body: codeTiles(code),
     footnote: "You're getting this because a password reset was requested for this address. If it wasn't you, ignore this email; your password stays the same.",
   });
 }
-
 /** POST to Resend; a request that never reaches it (DNS, network, timeout)
  * is recorded for the owner console too, then rethrown. */
 async function resendFetch(init: RequestInit): Promise<Response> {
@@ -362,27 +412,29 @@ export function escapeHtml(v: string): string {
   return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
 }
 
+/** A task as the app's task sheet shows it: its title and description on a raised panel, and under a hairline its
+ *  facts side by side (due, who assigned it, the workspace), stacked on a phone. Empty facts are left out. */
 export function taskAssignedEmailHtml(rawTitle: string, rawDescription: string, rawDueDate: string, rawTeamName: string, rawAssignerName: string): string {
-  const taskTitle = escapeHtml(rawTitle);
-  const taskDescription = escapeHtml(rawDescription);
-  const dueDate = escapeHtml(rawDueDate);
-  const teamName = escapeHtml(rawTeamName);
-  const assignerName = escapeHtml(rawAssignerName);
-  const card = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:22px 0 0;"><tr><td style="border:1px solid ${LINE};border-left:4px solid ${BRAND};border-radius:12px;padding:16px 18px;background:#fafafa;">
-<div style="font-family:${FONT};font-size:16px;font-weight:700;color:${INK};">${taskTitle}</div>
-${taskDescription ? `<div style="margin-top:6px;font-family:${FONT};font-size:14px;line-height:1.55;color:${MUTED};">${taskDescription}</div>` : ''}
-${dueDate ? `<div style="margin-top:10px;font-family:${FONT};font-size:13px;font-weight:600;color:${INK};">Due: ${dueDate}</div>` : ''}
-</td></tr></table>`;
+  const facts = [["Due", rawDueDate], ["From", rawAssignerName], ["Workspace", rawTeamName]].filter(([, v]) => v && v.trim());
+  const fact = ([label, value]: string[], i: number) => `<td valign="top"${att(i ? { l: "line" } : {}, `${i ? "border-left:1px solid;" : ""}padding:12px 16px`, i === facts.length - 1 ? "cs-fact cs-fact-last" : "cs-fact")}>
+<div${att({ c: "muted" }, `font-family:${FONT};font-size:12px;line-height:16px;font-weight:500`)}>${escapeHtml(label)}</div>
+<div${att({ c: "text" }, `margin-top:3px;font-family:${FONT};font-size:14px;line-height:20px;font-weight:600`)}>${escapeHtml(value)}</div></td>`;
+  const card = `<table ${TABLE}${att({ b: "raised", l: "line" }, "margin:24px 0 0;border:1px solid;border-radius:12px;border-collapse:separate;border-spacing:0")} bgcolor="${C.raised}">
+<tr><td style="padding:16px 16px 14px">
+<div${att({ c: "text" }, `font-family:${DISPLAY};font-size:19px;line-height:25px;font-weight:600`)}>${escapeHtml(rawTitle)}</div>
+${rawDescription.trim() ? `<div${att({ c: "body" }, `margin-top:6px;font-family:${FONT};font-size:14px;line-height:21px`)}>${escapeHtml(rawDescription)}</div>` : ""}
+</td></tr>
+${facts.length ? `<tr><td${att({ l: "line" }, "border-top:1px solid;padding:0")}><table ${TABLE} style="table-layout:fixed"><tr>${facts.map(fact).join("")}</tr></table></td></tr>` : ""}
+</table>`;
   return emailTemplate({
     preheader: `${rawAssignerName} assigned you: ${rawTitle}`,
     title: "You have a new task",
-    intro: `${assignerName} assigned you a task in ${teamName}.`,
+    intro: `${escapeHtml(rawAssignerName)} assigned you a task in ${escapeHtml(rawTeamName)}.`,
     body: card,
     cta: { label: "Open your tasks", href: appUrl("/tasks") },
     footnote: "You're getting this because a teammate assigned you a task in Control Point.",
   });
 }
-
 /**
  * Notify assignees by email when a task is assigned. Best-effort — failures
  * are logged, never block task creation.
